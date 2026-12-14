@@ -29,6 +29,9 @@ tokio = { version = "1", features = ["rt", "macros", "sync"] }
 thiserror = "2.0"
 uuid = { version = "1", features = ["serde", "v4"] }
 url = "2"
+# Attenuable-capability chain (`cap`): Ed25519 signatures + SHA-256 chain ids. No RNG feature: keys are supplied by the caller.
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+sha2 = "0.10"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }

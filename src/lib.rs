@@ -9,6 +9,7 @@
 pub mod account;
 pub mod authn;
 pub mod authz;
+pub mod cap;
 pub mod error;
 pub mod family;
 pub mod token;
