@@ -8,6 +8,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.1](https://github.com/slash-builder/identity-kit/compare/v0.2.0...v0.2.1) - 2026-12-17
+
+### Added
+
+- additive authz / cap / client feature split
+- *(cap)* implement Wave 2B Track T1 attenuable capabilities and realm-scoped principals (LS-34)
+
+### Fixed
+
+- *(deps)* update url to 2.5.9 (RUSTSEC-2026-0592) ([#14](https://github.com/slash-builder/identity-kit/pull/14))
+
+### Other
+
+- *(deps)* bump ed25519-dalek to 3.0.0 and update serde/serde_json to clear cargo-deny advisories
+- *(lock)* update Cargo.lock for ed25519-dalek and sha2
+- *(deps)* bump pin-project-lite off the yanked 0.2.17 ([#20](https://github.com/slash-builder/identity-kit/pull/20))
+- *(deps)* Bump slashbuilder-spec-kit from 0.1.0 to 0.1.1 ([#18](https://github.com/slash-builder/identity-kit/pull/18))
+- *(deps)* Bump uuid from 1.26.1 to 1.29.3 ([#6](https://github.com/slash-builder/identity-kit/pull/6))
+- forbid unsafe code ([#9](https://github.com/slash-builder/identity-kit/pull/9))
+- raise the minimum supported Rust version to 1.89 ([#8](https://github.com/slash-builder/identity-kit/pull/8))
+- *(deps)* Bump thiserror from 1.0.69 to 2.0.21 ([#5](https://github.com/slash-builder/identity-kit/pull/5))
+
 First public release, as `slashbuilder-identity-kit` 0.2.0 on crates.io.
 The library is still imported as `identity_kit`. Earlier 0.1.x builds were
 internal only and were never published to crates.io; this file records
