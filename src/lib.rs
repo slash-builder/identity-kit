@@ -20,6 +20,7 @@
 //! With no features at all the crate exposes only [`VERSION`].
 
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 #[cfg(feature = "client")]
 pub mod account;
