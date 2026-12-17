@@ -87,7 +87,7 @@ jobs:
       - name: No IdP-client crates and at most 32 third-party crates under --features cap
         run: |
           set -euo pipefail
-          tree="$(cargo tree --locked -e normal --prefix none --no-default-features --features cap -f '{p}' \
+          tree="$(cargo tree --locked -e normal --target all --prefix none --no-default-features --features cap -f '{p}' \
             | cut -d' ' -f1,2 | sort -u | grep -v '^slashbuilder-identity-kit ')"
           echo "$tree"
           if echo "$tree" | grep -E '^(oauth2|reqwest|jsonwebtoken|tokio|chrono|url|uuid) '; then
