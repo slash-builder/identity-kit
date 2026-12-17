@@ -2,15 +2,22 @@
 //!
 //! The authorization engine and its client primitives are deferred.
 //!
-//! [`ServicePrincipal`] is the exception: it is the grant-holding subject
+//! `ServicePrincipal` is the exception: it is the grant-holding subject
 //! type that other Kits (substrate-kit, fabric-kit) embody rather than
 //! redefine. It is a data model, not an enforcement mechanism —
 //! enforcement (for example capability tokens with proof of possession) is
 //! the job of the consuming application, not this Kit.
+//!
+//! `Scope` and `Capabilities` need only the `authz` feature. The UUID-keyed
+//! `PrincipalId` and `ServicePrincipal` also need `client` (it brings
+//! `uuid`), so a kernel or verifier that only evaluates scopes stays free
+//! of the IdP-client dependency tree.
 
+#[cfg(feature = "client")]
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "client")]
 use uuid::Uuid;
 
 /// A scope of action — a single capability a token may grant.
@@ -39,9 +46,11 @@ impl Capabilities {
 /// Wraps a UUID rather than exposing one directly so callers can't rely on
 /// UUID-specific structure (version, generation scheme) as part of the
 /// contract.
+#[cfg(feature = "client")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PrincipalId(Uuid);
 
+#[cfg(feature = "client")]
 impl PrincipalId {
     /// Generate a new, random principal id.
     pub fn new() -> Self {
@@ -60,12 +69,14 @@ impl PrincipalId {
     }
 }
 
+#[cfg(feature = "client")]
 impl Default for PrincipalId {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(feature = "client")]
 impl fmt::Display for PrincipalId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
@@ -83,6 +94,7 @@ impl fmt::Display for PrincipalId {
 /// tier, and no role-as-trust — those are enforcement concerns that live
 /// in the enforcing application, not here. A `ServicePrincipal` *holds* grants; it does not
 /// decide what they're worth.
+#[cfg(feature = "client")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServicePrincipal {
     id: PrincipalId,
@@ -90,6 +102,7 @@ pub struct ServicePrincipal {
     capabilities: Capabilities,
 }
 
+#[cfg(feature = "client")]
 impl ServicePrincipal {
     /// Construct a new principal with a freshly generated id.
     pub fn new(device: Option<Uuid>, capabilities: Capabilities) -> Self {
@@ -148,105 +161,120 @@ mod tests {
     }
 
     #[test]
-    fn service_principal_new_generates_a_fresh_id() {
-        let a = ServicePrincipal::new(None, Capabilities::default());
-        let b = ServicePrincipal::new(None, Capabilities::default());
-        assert_ne!(
-            a.id(),
-            b.id(),
-            "each new() principal should get a distinct id"
-        );
+    fn capabilities_serde_round_trips_without_client() {
+        let caps = Capabilities::new(vec![scope("read:account")]);
+        let json = serde_json::to_string(&caps).unwrap();
+        assert_eq!(json, r#"{"scopes":["read:account"]}"#);
+        let back: Capabilities = serde_json::from_str(&json).unwrap();
+        assert!(back.includes(&scope("read:account")));
     }
 
-    #[test]
-    fn service_principal_with_id_round_trips() {
-        let id = PrincipalId::new();
-        let principal = ServicePrincipal::with_id(id, None, Capabilities::default());
-        assert_eq!(principal.id(), id);
-    }
+    // `PrincipalId` / `ServicePrincipal` exist only with the `client` feature.
+    #[cfg(feature = "client")]
+    mod principal {
+        use super::*;
 
-    #[test]
-    fn principal_id_from_uuid_and_as_uuid_round_trip() {
-        // The rehydrate-from-storage path this type exists for (see
-        // `from_uuid`'s doc comment) — previously untested; every other
-        // test here only ever exercises `PrincipalId::new()`.
-        let raw = Uuid::new_v4();
-        let id = PrincipalId::from_uuid(raw);
-        assert_eq!(id.as_uuid(), raw);
-        assert_eq!(id.to_string(), raw.to_string());
-    }
+        #[test]
+        fn service_principal_new_generates_a_fresh_id() {
+            let a = ServicePrincipal::new(None, Capabilities::default());
+            let b = ServicePrincipal::new(None, Capabilities::default());
+            assert_ne!(
+                a.id(),
+                b.id(),
+                "each new() principal should get a distinct id"
+            );
+        }
 
-    #[test]
-    fn service_principal_carries_optional_device_link() {
-        let device = Uuid::new_v4();
-        let with_device = ServicePrincipal::new(Some(device), Capabilities::default());
-        let without_device = ServicePrincipal::new(None, Capabilities::default());
+        #[test]
+        fn service_principal_with_id_round_trips() {
+            let id = PrincipalId::new();
+            let principal = ServicePrincipal::with_id(id, None, Capabilities::default());
+            assert_eq!(principal.id(), id);
+        }
 
-        assert_eq!(with_device.device(), Some(device));
-        assert_eq!(without_device.device(), None);
-    }
+        #[test]
+        fn principal_id_from_uuid_and_as_uuid_round_trip() {
+            // The rehydrate-from-storage path this type exists for (see
+            // `from_uuid`'s doc comment) — previously untested; every other
+            // test here only ever exercises `PrincipalId::new()`.
+            let raw = Uuid::new_v4();
+            let id = PrincipalId::from_uuid(raw);
+            assert_eq!(id.as_uuid(), raw);
+            assert_eq!(id.to_string(), raw.to_string());
+        }
 
-    /// Guard test for the new client-credentials construction site
-    /// (`crate::authn::keycloak::client_role_capabilities`, LS-service-
-    /// principals): a `ServicePrincipal` built from a Client Credentials
-    /// access token never carries a `FamilyRole` or household-group-
-    /// derived scope, even when the token's claims include a `groups`
-    /// entry (the interactive PKCE path's household-membership claim).
-    /// `ServicePrincipalClaims` has no field for `groups` at all, so this
-    /// is proven structurally, not merely by inspection — same
-    /// discipline as `service_principal_carries_no_tier_or_circle_field`
-    /// above, applied to the new construction site.
-    #[test]
-    fn service_principal_capabilities_never_reflect_a_groups_claim() {
-        use crate::authn::keycloak::client_role_capabilities;
-        use jsonwebtoken::{encode, EncodingKey, Header};
+        #[test]
+        fn service_principal_carries_optional_device_link() {
+            let device = Uuid::new_v4();
+            let with_device = ServicePrincipal::new(Some(device), Capabilities::default());
+            let without_device = ServicePrincipal::new(None, Capabilities::default());
 
-        let claims = serde_json::json!({
-            "resource_access": { "division-ci": { "roles": ["read:builds"] } },
-            "groups": ["/households/11111111-1111-1111-1111-111111111111/owner"],
-            // `client_role_capabilities`'s `Validation` requires `exp`
-            // present (a real Keycloak token always carries one); not
-            // otherwise checked by this test.
-            "exp": 9_999_999_999_i64,
-        });
-        let token = encode(
-            &Header::default(),
-            &claims,
-            &EncodingKey::from_secret(b"test-signing-key"),
-        )
-        .unwrap();
+            assert_eq!(with_device.device(), Some(device));
+            assert_eq!(without_device.device(), None);
+        }
 
-        let capabilities = client_role_capabilities(&token, "division-ci").unwrap();
-        let principal = ServicePrincipal::new(None, capabilities);
+        /// Guard test for the new client-credentials construction site
+        /// (`crate::authn::keycloak::client_role_capabilities`, LS-service-
+        /// principals): a `ServicePrincipal` built from a Client Credentials
+        /// access token never carries a `FamilyRole` or household-group-
+        /// derived scope, even when the token's claims include a `groups`
+        /// entry (the interactive PKCE path's household-membership claim).
+        /// `ServicePrincipalClaims` has no field for `groups` at all, so this
+        /// is proven structurally, not merely by inspection — same
+        /// discipline as `service_principal_carries_no_tier_or_circle_field`
+        /// above, applied to the new construction site.
+        #[test]
+        fn service_principal_capabilities_never_reflect_a_groups_claim() {
+            use crate::authn::keycloak::client_role_capabilities;
+            use jsonwebtoken::{encode, EncodingKey, Header};
 
-        assert!(principal.has(&scope("read:builds")));
-        // Nothing in the `groups` claim above could have produced this —
-        // `ServicePrincipalClaims` never parses `groups` in the first
-        // place.
-        assert!(!principal.has(&scope("owner")));
-    }
+            let claims = serde_json::json!({
+                "resource_access": { "division-ci": { "roles": ["read:builds"] } },
+                "groups": ["/households/11111111-1111-1111-1111-111111111111/owner"],
+                // `client_role_capabilities`'s `Validation` requires `exp`
+                // present (a real Keycloak token always carries one); not
+                // otherwise checked by this test.
+                "exp": 9_999_999_999_i64,
+            });
+            let token = encode(
+                &Header::default(),
+                &claims,
+                &EncodingKey::from_secret(b"test-signing-key"),
+            )
+            .unwrap();
 
-    #[test]
-    fn service_principal_has_delegates_to_capabilities_includes() {
-        let caps = Capabilities::new(vec![scope("pair:device")]);
-        let principal = ServicePrincipal::new(None, caps);
+            let capabilities = client_role_capabilities(&token, "division-ci").unwrap();
+            let principal = ServicePrincipal::new(None, capabilities);
 
-        assert!(principal.has(&scope("pair:device")));
-        assert!(!principal.has(&scope("pair:other")));
-    }
+            assert!(principal.has(&scope("read:builds")));
+            // Nothing in the `groups` claim above could have produced this —
+            // `ServicePrincipalClaims` never parses `groups` in the first
+            // place.
+            assert!(!principal.has(&scope("owner")));
+        }
 
-    /// Guard test, not a behavioural one: this exhaustively destructures
-    /// `ServicePrincipal`'s private fields. If anyone adds a `tier`,
-    /// `circle`, or other trust-as-role field to the struct, this pattern
-    /// stops compiling and the PR has to face the hard constraint
-    /// explicitly rather than slip past review unnoticed.
-    #[test]
-    fn service_principal_carries_no_tier_or_circle_field() {
-        let principal = ServicePrincipal::new(None, Capabilities::default());
-        let ServicePrincipal {
-            id: _,
-            device: _,
-            capabilities: _,
-        } = principal;
+        #[test]
+        fn service_principal_has_delegates_to_capabilities_includes() {
+            let caps = Capabilities::new(vec![scope("pair:device")]);
+            let principal = ServicePrincipal::new(None, caps);
+
+            assert!(principal.has(&scope("pair:device")));
+            assert!(!principal.has(&scope("pair:other")));
+        }
+
+        /// Guard test, not a behavioural one: this exhaustively destructures
+        /// `ServicePrincipal`'s private fields. If anyone adds a `tier`,
+        /// `circle`, or other trust-as-role field to the struct, this pattern
+        /// stops compiling and the PR has to face the hard constraint
+        /// explicitly rather than slip past review unnoticed.
+        #[test]
+        fn service_principal_carries_no_tier_or_circle_field() {
+            let principal = ServicePrincipal::new(None, Capabilities::default());
+            let ServicePrincipal {
+                id: _,
+                device: _,
+                capabilities: _,
+            } = principal;
+        }
     }
 }
