@@ -22,6 +22,10 @@ their history so the 0.2.0 changes read in order.
 - The conformance test now resolves its harness from crates.io
   (`slashbuilder-spec-kit` 0.1, imported as `spec_kit`) instead of a private
   registry. The harness shape is the same.
+- `sha2` (used only inside the `cap` module, not in the public API) moved
+  from 0.10 to 0.11 with default features off. 0.11 is the line
+  `ed25519-dalek` 3 already uses, so the `cap` closure carries one SHA-2
+  stack instead of two.
 
 ### Security
 
@@ -48,6 +52,16 @@ their history so the 0.2.0 changes read in order.
 
 ### Added
 
+- **Cargo features `authz`, `cap` and `client`** (additive; the default is
+  all three, so nothing changes for an existing `Cargo.toml`). A kernel or
+  offline capability verifier can depend on
+  `default-features = false, features = ["cap"]` and build 24 third-party
+  crates (25 on Linux x86_64) instead of 138, with no `oauth2`, `reqwest`,
+  `jsonwebtoken`, `tokio`, `chrono`, `url` or `uuid`. `authz` alone is 7.
+  The UUID-keyed `PrincipalId` / `ServicePrincipal` and `IdentityError`
+  stay with `client`. See "Feature flags" in the README. CI now lints and
+  tests each feature set on its own and fails if the IdP-client crates leak
+  into the `cap` closure or it grows past 32 crates.
 - **Account self-service client.** `account::AccountClient` is a stateless,
   token-scoped client against Keycloak's Account REST API: profile
   read/update, session/device listing and revocation. `change_password`

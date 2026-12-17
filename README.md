@@ -46,6 +46,49 @@ you write. If you prefer the short name in `Cargo.toml` as well:
 identity-kit = { package = "slashbuilder-identity-kit", version = "0.2" }
 ```
 
+## Feature flags
+
+The default features are the whole crate, exactly as before the split, so
+an existing `Cargo.toml` line needs no change. A kernel, an offline
+capability verifier, or anything else that does not talk to an IdP can opt
+out of the client and its HTTP, async, JWT, time and UUID stack:
+
+```toml
+# offline capability verification only
+slashbuilder-identity-kit = { version = "0.2", default-features = false, features = ["cap"] }
+```
+
+| Feature | What it enables | Third-party crates it adds |
+|---|---|---|
+| `authz` | `authz::Scope`, `authz::Capabilities` | `serde` |
+| `cap` | `authz` + the `cap` module: attenuable capability tokens, revocation floor, offline verifier | `thiserror`, `ed25519-dalek`, `sha2` |
+| `client` | `authz` + `authn`, `account`, `family`, `token`, `IdentityError`, and the UUID-keyed `authz::PrincipalId` / `authz::ServicePrincipal` | `serde_json`, `thiserror`, `oauth2`, `reqwest`, `jsonwebtoken`, `tokio`, `chrono`, `uuid`, `url` |
+| *default* | `client`, `authz`, `cap` | all of the above |
+
+With no features at all, the crate exposes only `VERSION`.
+
+Measured third-party crate counts, transitive and deduplicated by name and
+version (`cargo tree -e normal --prefix none -f '{p}'`, unique lines, minus
+this crate), against the committed `Cargo.lock`:
+
+| Features | macOS arm64 | Linux x86_64 | Every target |
+|---|---|---|---|
+| `--no-default-features --features authz` | 7 | 7 | 7 |
+| `--no-default-features --features cap` | 24 | 25 | 27 |
+| default | 138 | 138 | 170 |
+
+None of `oauth2`, `reqwest`, `jsonwebtoken`, `tokio`, `chrono`, `url` or
+`uuid` is in the `cap` closure. CI enforces that, and a 32-crate ceiling,
+on every pull request.
+
+`PrincipalId` and `ServicePrincipal` stay with `client` because they
+are keyed by `uuid::Uuid` in their public API. `IdentityError` stays with
+`client` because two of its variants carry a `Uuid`. Moving it out by
+compiling those two variants in and out by feature would change the enum's
+shape depending on which features *another* crate in the build enabled,
+and break an exhaustive `match` somewhere else. The `cap` module has its
+own error types and needs none of these.
+
 ## Quick start
 
 ```rust

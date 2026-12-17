@@ -33,6 +33,9 @@ jobs:
       - run: cargo doc --no-deps --all-features --locked
         env:
           RUSTDOCFLAGS: -D warnings
+      - run: cargo doc --no-deps --no-default-features --features cap --locked   # no intra-doc links into gated items
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   test:
     strategy:
@@ -46,7 +49,53 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test --all-features --locked   # this Kit has no feature flags, so this is also the default-features run
+      - run: cargo test --all-features --locked   # `default` is every feature today, so this is also the default-features run
+
+  # The `authz` / `cap` subsets exist so kernel and verifier consumers can skip the IdP client stack. Prove each
+  # combination builds, lints and tests on its own (feature gating breaks silently otherwise), and default too.
+  features:
+    strategy:
+      fail-fast: false
+      matrix:
+        features:
+          - "--no-default-features"
+          - "--no-default-features --features authz"
+          - "--no-default-features --features cap"
+          - "--no-default-features --features client"
+          - ""   # default features
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: features-${{ strategy.job-index }}
+      - run: cargo clippy --all-targets --locked ${{ matrix.features }} -- -D warnings
+      - run: cargo test --locked ${{ matrix.features }}
+
+  # Closure guard: `cap` is what a kernel / offline verifier links. Fail if the IdP client stack leaks back into it,
+  # or if its third-party closure grows past the budget documented in README.md.
+  cap-closure:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - name: No IdP-client crates and at most 32 third-party crates under --features cap
+        run: |
+          set -euo pipefail
+          tree="$(cargo tree --locked -e normal --prefix none --no-default-features --features cap -f '{p}' \
+            | cut -d' ' -f1,2 | sort -u | grep -v '^slashbuilder-identity-kit ')"
+          echo "$tree"
+          if echo "$tree" | grep -E '^(oauth2|reqwest|jsonwebtoken|tokio|chrono|url|uuid) '; then
+            echo "::error::IdP-client crate in the cap closure"; exit 1
+          fi
+          count="$(echo "$tree" | wc -l | tr -d ' ')"
+          echo "third-party crates under --features cap: $count"
+          if [ "$count" -gt 32 ]; then echo "::error::cap closure is $count crates (budget 32)"; exit 1; fi
 
   msrv:
     runs-on: ubuntu-24.04
