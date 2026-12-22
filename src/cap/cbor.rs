@@ -18,6 +18,7 @@ pub const MAX_TOKEN_BYTES: usize = 64 * 1024;
 pub const MAX_DEPTH: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum CborError {
     #[error("cbor: input exceeds 65536 bytes")]
     TooLarge,
@@ -43,6 +44,7 @@ pub enum CborError {
 
 /// A decoded CBOR item (restricted subset).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Value {
     Uint(u64),
     Bytes(Vec<u8>),
@@ -58,9 +60,14 @@ pub enum Value {
 /// Encode to canonical bytes. Sorts map keys; rejects duplicate keys and
 /// outputs over [`MAX_TOKEN_BYTES`].
 pub fn encode(v: &Value) -> Result<Vec<u8>, CborError> {
+    encode_limited(v, MAX_TOKEN_BYTES)
+}
+
+/// [`encode`] with the output capped at `limit` bytes instead of [`MAX_TOKEN_BYTES`].
+pub(crate) fn encode_limited(v: &Value, limit: usize) -> Result<Vec<u8>, CborError> {
     let mut out = Vec::new();
     enc(v, &mut out, 0)?;
-    if out.len() > MAX_TOKEN_BYTES {
+    if out.len() > limit {
         return Err(CborError::TooLarge);
     }
     Ok(out)
@@ -133,7 +140,12 @@ fn enc(v: &Value, out: &mut Vec<u8>, depth: usize) -> Result<(), CborError> {
 
 /// Strictly decode exactly one item spanning the whole input.
 pub fn decode(bytes: &[u8]) -> Result<Value, CborError> {
-    if bytes.len() > MAX_TOKEN_BYTES {
+    decode_limited(bytes, MAX_TOKEN_BYTES)
+}
+
+/// [`decode`] with the input capped at `limit` bytes instead of [`MAX_TOKEN_BYTES`].
+pub(crate) fn decode_limited(bytes: &[u8], limit: usize) -> Result<Value, CborError> {
+    if bytes.len() > limit {
         return Err(CborError::TooLarge);
     }
     let mut d = Dec { b: bytes, pos: 0 };
@@ -406,6 +418,104 @@ mod tests {
         let mut b = vec![0x81; MAX_DEPTH + 2];
         b.push(0x00);
         assert_eq!(decode(&b), Err(CborError::TooDeep));
+    }
+
+    /// `n` nested arrays around one integer: the integer is at depth `n`.
+    fn nested_arrays(n: usize) -> Vec<u8> {
+        let mut b = vec![0x81; n];
+        b.push(0x00);
+        b
+    }
+
+    /// `n` nested one-entry maps (`{"": ...}`) around one integer: the integer is at depth `n`.
+    fn nested_maps(n: usize) -> Vec<u8> {
+        let mut b = [0xa1, 0x60].repeat(n);
+        b.push(0x00);
+        b
+    }
+
+    #[test]
+    fn nesting_is_allowed_to_exactly_max_depth_and_not_one_further() {
+        for make in [nested_arrays, nested_maps] {
+            assert!(decode(&make(MAX_DEPTH)).is_ok());
+            assert_eq!(decode(&make(MAX_DEPTH + 1)), Err(CborError::TooDeep));
+            assert_eq!(decode(&make(MAX_DEPTH + 2)), Err(CborError::TooDeep));
+        }
+    }
+
+    #[test]
+    fn nesting_through_maps_is_refused_however_deep_the_input_goes() {
+        // 2 bytes a level: about 32,000 levels in the 64 KiB an object may have. The decoder stops at the depth limit
+        // and never recurses that far.
+        let deep = nested_maps((MAX_TOKEN_BYTES - 1) / 2);
+        assert!(deep.len() <= MAX_TOKEN_BYTES);
+        assert_eq!(decode(&deep), Err(CborError::TooDeep));
+        let deep = nested_arrays(MAX_TOKEN_BYTES - 1);
+        assert_eq!(decode(&deep), Err(CborError::TooDeep));
+    }
+
+    #[test]
+    fn the_encoder_stops_at_the_same_depth() {
+        fn arrays(n: usize) -> Value {
+            (0..n).fold(Value::Uint(0), |v, _| Value::Array(vec![v]))
+        }
+        fn maps(n: usize) -> Value {
+            (0..n).fold(Value::Uint(0), |v, _| Value::Map(vec![("".into(), v)]))
+        }
+        for make in [arrays, maps] {
+            let ok = encode(&make(MAX_DEPTH)).unwrap();
+            assert_eq!(decode(&ok).map(|v| encode(&v).unwrap()), Ok(ok));
+            assert_eq!(encode(&make(MAX_DEPTH + 1)), Err(CborError::TooDeep));
+        }
+    }
+
+    /// RFC 8949 appendix A: the shortest head for an unsigned integer, at every size boundary.
+    #[test]
+    fn integers_and_lengths_use_the_shortest_head_at_every_boundary() {
+        let cases: [(u64, &[u8]); 11] = [
+            (0, &[0x00]),
+            (23, &[0x17]),
+            (24, &[0x18, 0x18]),
+            (255, &[0x18, 0xff]),
+            (256, &[0x19, 0x01, 0x00]),
+            (65_535, &[0x19, 0xff, 0xff]),
+            (65_536, &[0x1a, 0x00, 0x01, 0x00, 0x00]),
+            (4_294_967_295, &[0x1a, 0xff, 0xff, 0xff, 0xff]),
+            (4_294_967_296, &[0x1b, 0, 0, 0, 1, 0, 0, 0, 0]),
+            (
+                1_000_000_000_000,
+                &[0x1b, 0, 0, 0, 0xe8, 0xd4, 0xa5, 0x10, 0x00],
+            ),
+            (
+                u64::MAX,
+                &[0x1b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+            ),
+        ];
+        for (n, bytes) in cases {
+            assert_eq!(encode(&Value::Uint(n)).unwrap(), bytes, "{n}");
+            assert_eq!(decode(bytes), Ok(Value::Uint(n)), "{n}");
+        }
+        // The same heads carry a length: a byte string of 23 bytes has a one-byte head, of 24 a two-byte one, of 256
+        // a three-byte one.
+        for (len, head) in [
+            (23usize, &[0x57][..]),
+            (24, &[0x58, 0x18]),
+            (256, &[0x59, 0x01, 0x00]),
+        ] {
+            let enc = encode(&Value::Bytes(vec![7; len])).unwrap();
+            assert_eq!(&enc[..head.len()], head, "{len}");
+            assert_eq!(enc.len(), head.len() + len);
+            assert_eq!(decode(&enc), Ok(Value::Bytes(vec![7; len])));
+        }
+        // Neither a longer head for a value that has a shorter one.
+        for bytes in [
+            &[0x18, 0x17][..],
+            &[0x19, 0x00, 0xff],
+            &[0x1a, 0x00, 0x00, 0xff, 0xff],
+            &[0x1b, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff],
+        ] {
+            assert_eq!(decode(bytes), Err(CborError::NonShortest), "{bytes:?}");
+        }
     }
 
     #[test]
