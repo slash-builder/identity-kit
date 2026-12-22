@@ -1,7 +1,7 @@
 //! Keycloak AuthN.
 //!
 //! Real OIDC discovery + Authorization Code + PKCE against a Keycloak
-//! realm, using `oauth2` v4 for the token-endpoint mechanics and `reqwest`
+//! realm, with the token-endpoint mechanics in `authn::oauth` and `reqwest`
 //! for discovery/userinfo. Deliberately provider-shaped so the same client
 //! works unmodified against every realm of a Keycloak instance —
 //! `base_url` and `realm` are the only per-tenant inputs, and every endpoint is resolved from the realm's own
@@ -13,63 +13,16 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use jsonwebtoken::{DecodingKey, Validation};
-use oauth2::basic::{BasicClient, BasicTokenResponse};
-use oauth2::{
-    AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, PkceCodeChallenge,
-    PkceCodeVerifier, RedirectUrl, RefreshToken, Scope as OauthScope, TokenResponse, TokenUrl,
-};
 use serde::{Deserialize, Serialize};
 use url::Url;
 use uuid::Uuid;
 
+use super::oauth::{self, OAuthClient, PkceVerifier, TokenResponse};
 use crate::account::{Account, AccountOrigin};
 use crate::authz::{Capabilities, Scope as CapabilityScope, ServicePrincipal};
 use crate::token::TokenCache;
 use crate::transport::{ensure_secure_url, http_client_builder};
 use crate::IdentityError;
-
-/// HTTP error for the OAuth2 token-endpoint adapter below.
-#[derive(Debug, thiserror::Error)]
-enum OauthHttpError {
-    #[error("token endpoint request failed: {0}")]
-    Request(#[from] reqwest::Error),
-    #[error("invalid HTTP value in token endpoint exchange: {0}")]
-    Invalid(String),
-}
-
-/// Runs an `oauth2` token-endpoint request over this crate's own `reqwest` client, so the older `reqwest` (and its old
-/// TLS stack) that `oauth2` 4 would otherwise bundle is not pulled in. Certificate verification stays on, timeouts apply,
-/// and redirects are refused, as the OAuth2 specification requires for token requests.
-async fn oauth2_http_client(
-    req: oauth2::HttpRequest,
-) -> Result<oauth2::HttpResponse, OauthHttpError> {
-    let client = http_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
-    let method = reqwest::Method::from_bytes(req.method.as_str().as_bytes())
-        .map_err(|e| OauthHttpError::Invalid(e.to_string()))?;
-    let mut builder = client.request(method, req.url.as_str());
-    for (name, value) in req.headers.iter() {
-        builder = builder.header(name.as_str(), value.as_bytes());
-    }
-    let resp = builder.body(req.body).send().await?;
-    let status_code = oauth2::http::StatusCode::from_u16(resp.status().as_u16())
-        .map_err(|e| OauthHttpError::Invalid(e.to_string()))?;
-    let mut headers = oauth2::http::HeaderMap::new();
-    for (name, value) in resp.headers().iter() {
-        let n = oauth2::http::header::HeaderName::from_bytes(name.as_str().as_bytes())
-            .map_err(|e| OauthHttpError::Invalid(e.to_string()))?;
-        let v = oauth2::http::HeaderValue::from_bytes(value.as_bytes())
-            .map_err(|e| OauthHttpError::Invalid(e.to_string()))?;
-        headers.append(n, v);
-    }
-    let body = resp.bytes().await?.to_vec();
-    Ok(oauth2::HttpResponse {
-        status_code,
-        headers,
-        body,
-    })
-}
 
 /// Configuration for the Keycloak provider.
 ///
@@ -434,7 +387,7 @@ fn now_unix() -> u64 {
 pub struct PendingAuthorization {
     pub authorize_url: Url,
     pub csrf_state: String,
-    pkce_verifier: PkceCodeVerifier,
+    pkce_verifier: PkceVerifier,
 }
 
 /// An authenticated session: the [`Account`] resolved from the IdP's
@@ -508,7 +461,7 @@ struct UserInfoClaims {
 /// The real Keycloak AuthN implementation. Not exposed directly — reached
 /// only through [`crate::authn::AuthN`].
 pub(crate) struct KeycloakAuthN {
-    oauth_client: BasicClient,
+    oauth_client: OAuthClient,
     http: reqwest::Client,
     userinfo_endpoint: Url,
     end_session_endpoint: Option<Url>,
@@ -547,9 +500,9 @@ impl KeycloakAuthN {
             IdentityError::Transport(format!("OIDC discovery response was not valid JSON: {e}"))
         })?;
 
-        let auth_url = AuthUrl::new(discovery.authorization_endpoint.clone())
+        let auth_url = Url::parse(&discovery.authorization_endpoint)
             .map_err(|e| IdentityError::Auth(format!("invalid authorization_endpoint: {e}")))?;
-        let token_url = TokenUrl::new(discovery.token_endpoint.clone())
+        let token_url = Url::parse(&discovery.token_endpoint)
             .map_err(|e| IdentityError::Auth(format!("invalid token_endpoint: {e}")))?;
         let userinfo_endpoint = Url::parse(&discovery.userinfo_endpoint)
             .map_err(|e| IdentityError::Auth(format!("invalid userinfo_endpoint: {e}")))?;
@@ -560,22 +513,22 @@ impl KeycloakAuthN {
             .transpose()
             .map_err(|e| IdentityError::Auth(format!("invalid end_session_endpoint: {e}")))?;
         // The IdP's own document must not be able to move a credential-carrying call to plain http.
-        ensure_secure_url(auth_url.url(), "authorization_endpoint")?;
-        ensure_secure_url(token_url.url(), "token_endpoint")?;
+        ensure_secure_url(&auth_url, "authorization_endpoint")?;
+        ensure_secure_url(&token_url, "token_endpoint")?;
         ensure_secure_url(&userinfo_endpoint, "userinfo_endpoint")?;
         if let Some(end_session) = &end_session_endpoint {
             ensure_secure_url(end_session, "end_session_endpoint")?;
         }
-        let redirect_url = RedirectUrl::new(config.redirect_url.clone())
+        let redirect_url = Url::parse(&config.redirect_url)
             .map_err(|e| IdentityError::Auth(format!("invalid redirect_url: {e}")))?;
 
-        let oauth_client = BasicClient::new(
-            ClientId::new(config.client_id.clone()),
-            config.client_secret.clone().map(ClientSecret::new),
+        let oauth_client = OAuthClient {
+            client_id: config.client_id.clone(),
+            client_secret: config.client_secret.clone(),
             auth_url,
-            Some(token_url),
-        )
-        .set_redirect_uri(redirect_url);
+            token_url,
+            redirect_url: Some(redirect_url),
+        };
 
         Ok(Self {
             oauth_client,
@@ -644,53 +597,43 @@ impl KeycloakAuthN {
             IdentityError::Transport(format!("OIDC discovery response was not valid JSON: {e}"))
         })?;
 
-        let auth_url = AuthUrl::new(discovery.authorization_endpoint.clone())
+        let auth_url = Url::parse(&discovery.authorization_endpoint)
             .map_err(|e| IdentityError::Auth(format!("invalid authorization_endpoint: {e}")))?;
-        let token_url = TokenUrl::new(discovery.token_endpoint.clone())
+        let token_url = Url::parse(&discovery.token_endpoint)
             .map_err(|e| IdentityError::Auth(format!("invalid token_endpoint: {e}")))?;
 
-        ensure_secure_url(auth_url.url(), "authorization_endpoint")?;
-        ensure_secure_url(token_url.url(), "token_endpoint")?;
+        ensure_secure_url(&auth_url, "authorization_endpoint")?;
+        ensure_secure_url(&token_url, "token_endpoint")?;
 
-        let oauth_client = BasicClient::new(
-            ClientId::new(config.client_id.clone()),
-            Some(ClientSecret::new(config.client_secret.clone())),
+        let oauth_client = OAuthClient {
+            client_id: config.client_id.clone(),
+            client_secret: Some(config.client_secret.clone()),
             auth_url,
-            Some(token_url),
-        );
+            token_url,
+            redirect_url: None,
+        };
 
-        let mut request = oauth_client.exchange_client_credentials();
-        for scope in &config.scopes {
-            request = request.add_scope(OauthScope::new(scope.clone()));
-        }
-        let token_response = request
-            .request_async(oauth2_http_client)
+        let token_response = oauth_client
+            .exchange_client_credentials(&config.scopes)
             .await
             .map_err(|e| IdentityError::Auth(format!("client-credentials exchange failed: {e}")))?;
 
-        let capabilities = client_role_capabilities(
-            token_response.access_token().secret(),
-            &config.roles_client_id,
-        )?;
+        let capabilities =
+            client_role_capabilities(&token_response.access_token, &config.roles_client_id)?;
 
         Ok(ServicePrincipal::new(None, capabilities))
     }
 
     pub(crate) fn begin_sign_in(&self) -> PendingAuthorization {
-        let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
-
-        let mut request = self
-            .oauth_client
-            .authorize_url(CsrfToken::new_random)
-            .set_pkce_challenge(pkce_challenge);
-        for scope in &self.scopes {
-            request = request.add_scope(OauthScope::new(scope.clone()));
-        }
-        let (authorize_url, csrf_token) = request.url();
+        let pkce_verifier = PkceVerifier::generate();
+        let csrf_state = oauth::new_csrf_state();
+        let authorize_url =
+            self.oauth_client
+                .authorize_url(&csrf_state, &pkce_verifier.challenge(), &self.scopes);
 
         PendingAuthorization {
             authorize_url,
-            csrf_state: csrf_token.secret().clone(),
+            csrf_state,
             pkce_verifier,
         }
     }
@@ -710,15 +653,11 @@ impl KeycloakAuthN {
 
         let token_response = self
             .oauth_client
-            .exchange_code(AuthorizationCode::new(code))
-            .set_pkce_verifier(pending.pkce_verifier)
-            .request_async(oauth2_http_client)
+            .exchange_code(&code, &pending.pkce_verifier)
             .await
             .map_err(|e| IdentityError::Auth(format!("authorization code exchange failed: {e}")))?;
 
-        let account = self
-            .fetch_account(token_response.access_token().secret())
-            .await?;
+        let account = self.fetch_account(&token_response.access_token).await?;
         let session = self.to_session(&token_response, account);
         self.persist(&session)?;
         Ok(session)
@@ -734,8 +673,7 @@ impl KeycloakAuthN {
 
         let token_response = self
             .oauth_client
-            .exchange_refresh_token(&RefreshToken::new(refresh_token.clone()))
-            .request_async(oauth2_http_client)
+            .exchange_refresh_token(&refresh_token)
             .await
             .map_err(|e| IdentityError::Auth(format!("token refresh failed: {e}")))?;
 
@@ -815,14 +753,14 @@ impl KeycloakAuthN {
         })
     }
 
-    fn to_session(&self, token_response: &BasicTokenResponse, account: Account) -> Session {
+    fn to_session(&self, token_response: &TokenResponse, account: Account) -> Session {
         Session {
             account,
-            access_token: token_response.access_token().secret().clone(),
-            refresh_token: token_response.refresh_token().map(|t| t.secret().clone()),
+            access_token: token_response.access_token.clone(),
+            refresh_token: token_response.refresh_token.clone(),
             expires_at_unix: token_response
-                .expires_in()
-                .map(|d| now_unix() + d.as_secs()),
+                .expires_in
+                .map(|secs| now_unix().saturating_add(secs)),
         }
     }
 
@@ -996,26 +934,13 @@ mod tests {
         assert!(config.validate().is_err());
     }
 
-    // ---- PKCE challenge/verifier generation -----------------------------
+    // ---- PKCE challenge/verifier generation (the RFC 7636 appendix B vector lives in `authn::oauth`) -----
 
     #[test]
-    fn pkce_challenge_uses_s256() {
-        let (challenge, _verifier) = PkceCodeChallenge::new_random_sha256();
-        assert_eq!(challenge.method().as_str(), "S256");
-    }
-
-    #[test]
-    fn pkce_challenge_is_the_sha256_of_the_verifier() {
-        let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
-        let recomputed = PkceCodeChallenge::from_code_verifier_sha256(&verifier);
-        assert_eq!(challenge.as_str(), recomputed.as_str());
-    }
-
-    #[test]
-    fn pkce_verifier_and_challenge_are_not_the_same_string() {
-        // Guards against an accidental plain/no-op "challenge".
-        let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
-        assert_ne!(challenge.as_str(), verifier.secret().as_str());
+    fn pkce_challenge_is_the_sha256_of_the_verifier_and_not_the_verifier() {
+        let verifier = PkceVerifier::generate();
+        assert_ne!(verifier.challenge(), verifier.secret());
+        assert_eq!(verifier.challenge(), verifier.challenge());
     }
 
     // ---- begin_sign_in() authorize-URL shape ----------------------------
@@ -1130,11 +1055,9 @@ mod tests {
 
         // The verifier held on the pending authorization must actually
         // correspond to the challenge sent in the URL.
-        let expected_challenge =
-            PkceCodeChallenge::from_code_verifier_sha256(&pending.pkce_verifier);
         assert_eq!(
             query.get("code_challenge").map(String::as_str),
-            Some(expected_challenge.as_str())
+            Some(pending.pkce_verifier.challenge().as_str())
         );
     }
 
@@ -1532,8 +1455,8 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/realms/household/protocol/openid-connect/token"))
             .and(body_string_contains("grant_type=client_credentials"))
-            // Per RFC 6749 §2.3.1, `oauth2`'s default `AuthType::BasicAuth`
-            // sends both `client_id` and `client_secret` only via the
+            // Per RFC 6749 §2.3.1, a client with a secret authenticates with
+            // HTTP Basic and sends both `client_id` and `client_secret` only via the
             // `Authorization: Basic` header when a secret is present —
             // neither rides in the request body on this path. Asserting
             // the exact header value below proves that, rather than just
@@ -1588,8 +1511,7 @@ mod tests {
 
     /// Minimal, dependency-free base64 (RFC 4648 standard alphabet, with
     /// padding) encoder — only needed here to independently compute the
-    /// `Authorization: Basic` header value `oauth2`'s default `AuthType`
-    /// sends the client secret through, so the test below doesn't take on
+    /// `Authorization: Basic` header value the client secret is sent through, so the test below doesn't take on
     /// a new crate dependency just to assert a header value.
     fn base64_basic_auth(client_id: &str, client_secret: &str) -> String {
         const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

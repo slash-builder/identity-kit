@@ -36,8 +36,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use chrono::{DateTime, Utc};
-
 #[allow(deprecated)]
 use crate::account::FamilyMember;
 use crate::account::{Account, FamilyRole, Membership, MembershipState};
@@ -83,7 +81,9 @@ pub struct MembershipRecord {
     pub household_display_name: Option<String>,
     pub display_name: String,
     pub role: FamilyRole,
-    pub joined_at: DateTime<Utc>,
+    /// Unix seconds (UTC); on the wire an RFC 3339 timestamp.
+    #[serde(with = "crate::time::unix_secs")]
+    pub joined_at: u64,
     /// Left as an open string, matching the identity service's own
     /// member-record `state` — currently `"active"` or `"pending"` (an
     /// owner-sent invite the invitee hasn't accepted yet), with more
@@ -489,12 +489,19 @@ mod tests {
 
     use crate::account::{AccountOrigin, GuardianEdge};
 
+    fn now_secs() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
     fn membership(person: Uuid, household: Uuid, role: FamilyRole) -> Membership {
         Membership {
             person,
             household,
             role,
-            joined_at: Utc::now(),
+            joined_at: now_secs(),
             state: MembershipState::Active,
         }
     }
@@ -555,7 +562,7 @@ mod tests {
     fn guardian_edge_rejects_a_standalone_child() {
         let child = Account::new(Uuid::new_v4(), "Kid", None, AccountOrigin::Standalone);
 
-        let result = GuardianEdge::new(&child, Uuid::new_v4(), Uuid::new_v4(), Utc::now(), true);
+        let result = GuardianEdge::new(&child, Uuid::new_v4(), Uuid::new_v4(), now_secs(), true);
 
         assert!(
             matches!(result, Err(IdentityError::InvalidGuardianEdge { child: c }) if c == child.id),
@@ -574,7 +581,7 @@ mod tests {
         let guardian = Uuid::new_v4();
         let household = Uuid::new_v4();
 
-        let edge = GuardianEdge::new(&child, guardian, household, Utc::now(), true)
+        let edge = GuardianEdge::new(&child, guardian, household, now_secs(), true)
             .expect("a created-in-household child accepts a guardian edge");
 
         assert_eq!(edge.child, child.id);
@@ -590,7 +597,7 @@ mod tests {
             household_display_name: None,
             display_name: "Ada".to_string(),
             role: FamilyRole::Adult,
-            joined_at: Utc::now(),
+            joined_at: now_secs(),
             state: state.to_string(),
         }
     }
@@ -735,7 +742,7 @@ mod tests {
                     "household_display_name": "Example Family",
                     "display_name": "Ada",
                     "role": "adult",
-                    "joined_at": Utc::now().to_rfc3339(),
+                    "joined_at": crate::time::format_rfc3339(now_secs()).unwrap(),
                     "state": "active",
                 }])))
                 .mount(&server)
@@ -765,7 +772,7 @@ mod tests {
                     "household_display_name": null,
                     "display_name": "Jane",
                     "role": "adult",
-                    "joined_at": Utc::now().to_rfc3339(),
+                    "joined_at": crate::time::format_rfc3339(now_secs()).unwrap(),
                     "state": "pending",
                 })))
                 .mount(&server)
@@ -808,7 +815,7 @@ mod tests {
                     "household_display_name": null,
                     "display_name": "Jane",
                     "role": "adult",
-                    "joined_at": Utc::now().to_rfc3339(),
+                    "joined_at": crate::time::format_rfc3339(now_secs()).unwrap(),
                     "state": "active",
                 })))
                 .mount(&server)

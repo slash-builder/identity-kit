@@ -15,7 +15,7 @@
 //! |----------|---------|------|
 //! | `authz`  | `authz::Scope`, `authz::Capabilities` | serde |
 //! | `cap`    | `authz` + the `cap` module (attenuable capabilities, offline verifier) | thiserror, ed25519-dalek, sha2 |
-//! | `client` | `authz` + `authn`, `account`, `family`, `token`, `error`, and the UUID-keyed `PrincipalId` / `ServicePrincipal` | serde_json, thiserror, oauth2, reqwest, jsonwebtoken, tokio, chrono, uuid, url |
+//! | `client` | `authz` + `authn`, `account`, `family`, `token`, `error`, and the UUID-keyed `PrincipalId` / `ServicePrincipal` | serde_json, thiserror, reqwest, jsonwebtoken, tokio, uuid, url, sha2 |
 //!
 //! With no features at all the crate exposes only [`VERSION`].
 
@@ -33,6 +33,8 @@ pub mod cap;
 pub mod error;
 #[cfg(feature = "client")]
 pub mod family;
+#[cfg(feature = "client")]
+mod time;
 #[cfg(feature = "client")]
 pub mod token;
 #[cfg(feature = "client")]
