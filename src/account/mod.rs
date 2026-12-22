@@ -19,7 +19,6 @@
 //! module's header comment for why it is deliberately not folded into
 //! `authn::AuthN` either.
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -40,6 +39,7 @@ use crate::error::IdentityError;
 /// guardian edges and keeps `account_id`; it does not rewrite history).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum AccountOrigin {
     /// Self-registered; the default and only path for an adult.
     Standalone,
@@ -93,6 +93,7 @@ pub struct Device {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum DeviceKind {
     Desktop,
     Mobile,
@@ -136,6 +137,7 @@ impl Household {
 /// wholly separate axis, owned by the enforcing application.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum FamilyRole {
     Owner,
     Adult,
@@ -177,7 +179,9 @@ pub struct Membership {
     pub person: Uuid,
     pub household: Uuid,
     pub role: FamilyRole,
-    pub joined_at: DateTime<Utc>,
+    /// When the membership began, in Unix seconds (UTC). On the wire this is an RFC 3339 timestamp.
+    #[serde(with = "crate::time::unix_secs")]
+    pub joined_at: u64,
     pub state: MembershipState,
 }
 
@@ -203,7 +207,9 @@ pub struct GuardianEdge {
     pub child: Uuid,
     pub guardian: Uuid,
     pub household_of_creation: Uuid,
-    pub created_at: DateTime<Utc>,
+    /// When the edge was created, in Unix seconds (UTC). On the wire this is an RFC 3339 timestamp.
+    #[serde(with = "crate::time::unix_secs")]
+    pub created_at: u64,
     /// Whether the guardian holds an escrowed key for the child. Visible
     /// to the child — never a hidden grant.
     pub escrow: bool,
@@ -220,7 +226,7 @@ impl GuardianEdge {
         child: &Account,
         guardian: Uuid,
         household_of_creation: Uuid,
-        created_at: DateTime<Utc>,
+        created_at: u64,
         escrow: bool,
     ) -> Result<Self, IdentityError> {
         if child.origin != AccountOrigin::CreatedInHousehold {

@@ -4,6 +4,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum IdentityError {
     #[error("auth flow failed: {0}")]
     Auth(String),

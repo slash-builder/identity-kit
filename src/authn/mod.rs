@@ -37,6 +37,7 @@ use crate::token::TokenCache;
 use crate::IdentityError;
 
 pub mod keycloak;
+mod oauth;
 
 pub use keycloak::{KeycloakConfig, KeycloakServicePrincipalConfig, PendingAuthorization, Session};
 
