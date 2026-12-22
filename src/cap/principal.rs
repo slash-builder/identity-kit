@@ -1,10 +1,14 @@
-//! Realm-scoped principals: `<realm_root>/<type>:<identifier>`.
+//! Realm-scoped principals: `<realm_id>/<type>:<identifier>`.
 //!
-//! `realm_root` is the 64-lowercase-hex Ed25519 public key of the realm,
-//! `type` one of `device | app | agent | user | service`, and `identifier`
-//! matches `[a-z0-9_-]{1,64}`. Parsing is ASCII-only and exact: no case folding,
-//! no whitespace, no `/` or `.` in the identifier (so no path traversal), no
-//! control or invisible characters.
+//! `realm_id` is the 64-lowercase-hex id of the realm (32 bytes chosen when the realm is created, independent of
+//! its root key),
+//! `type` one of `agent | app | device | service | user` (`guest` and `peer`
+//! are reserved and refused), and `identifier` matches
+//! `[a-z0-9][a-z0-9._-]{0,63}`: the same grammar every generic resource segment
+//! uses, so a reverse-DNS app id is a legal identifier. An identifier starts with
+//! a letter or digit, which also rules out `.` and `..`. Parsing is ASCII-only
+//! and exact: no case folding, no whitespace, no `/` in the identifier (so no
+//! path traversal), no control or invisible characters.
 
 use std::fmt;
 use std::str::FromStr;
@@ -15,24 +19,32 @@ use thiserror::Error;
 pub const MAX_IDENTIFIER_LEN: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum PrincipalError {
-    #[error("principal must look like <realm_root>/<type>:<identifier>")]
+    #[error("principal must look like <realm_id>/<type>:<identifier>")]
     Malformed,
-    #[error("realm root must be 64 lowercase hex characters")]
-    BadRealmRoot,
+    #[error("realm id must be 64 lowercase hex characters")]
+    BadRealmId,
     #[error("unknown principal type")]
     BadKind,
-    #[error("identifier must match [a-z0-9_-]{{1,64}}")]
+    #[error("identifier must match [a-z0-9][a-z0-9._-]{{0,63}}")]
     BadIdentifier,
+    #[error("principal type is reserved and not accepted yet")]
+    Reserved,
 }
 
 /// Principal type. Declared alphabetically so derived `Ord` matches the
 /// ordering of the rendered string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum PrincipalKind {
     Agent,
     App,
     Device,
+    /// Reserved: an account-less pass holder. Not accepted by [`RealmPrincipal`] yet.
+    Guest,
+    /// Reserved: a principal of a foreign realm. Not accepted by [`RealmPrincipal`] yet.
+    Peer,
     Service,
     User,
 }
@@ -43,6 +55,8 @@ impl PrincipalKind {
             Self::Agent => "agent",
             Self::App => "app",
             Self::Device => "device",
+            Self::Guest => "guest",
+            Self::Peer => "peer",
             Self::Service => "service",
             Self::User => "user",
         }
@@ -56,6 +70,8 @@ impl FromStr for PrincipalKind {
             "agent" => Self::Agent,
             "app" => Self::App,
             "device" => Self::Device,
+            "guest" => Self::Guest,
+            "peer" => Self::Peer,
             "service" => Self::Service,
             "user" => Self::User,
             _ => return Err(PrincipalError::BadKind),
@@ -63,10 +79,10 @@ impl FromStr for PrincipalKind {
     }
 }
 
-/// A principal bound to a realm root key.
+/// A principal bound to a realm id.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RealmPrincipal {
-    realm_root: [u8; 32],
+    realm_id: [u8; 32],
     kind: PrincipalKind,
     id: String,
 }
@@ -98,25 +114,27 @@ fn hex_decode_32(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-fn valid_identifier(id: &str) -> bool {
-    (1..=MAX_IDENTIFIER_LEN).contains(&id.len())
-        && id
-            .bytes()
-            .all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+/// `[a-z0-9][a-z0-9._-]{0,63}`. The first byte is a letter or digit, so neither `.` nor `..` is an identifier.
+pub(crate) fn valid_identifier(id: &str) -> bool {
+    let b = id.as_bytes();
+    (1..=MAX_IDENTIFIER_LEN).contains(&b.len())
+        && matches!(b[0], b'a'..=b'z' | b'0'..=b'9')
+        && b[1..]
+            .iter()
+            .all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
 }
 
 impl RealmPrincipal {
-    /// Build a principal under `realm_root_pubkey`, validating `id`.
-    pub fn new(
-        realm_root_pubkey: [u8; 32],
-        kind: PrincipalKind,
-        id: &str,
-    ) -> Result<Self, PrincipalError> {
+    /// Build a principal under the realm `realm_id`, validating `id`.
+    pub fn new(realm_id: [u8; 32], kind: PrincipalKind, id: &str) -> Result<Self, PrincipalError> {
+        if matches!(kind, PrincipalKind::Guest | PrincipalKind::Peer) {
+            return Err(PrincipalError::Reserved);
+        }
         if !valid_identifier(id) {
             return Err(PrincipalError::BadIdentifier);
         }
         Ok(Self {
-            realm_root: realm_root_pubkey,
+            realm_id,
             kind,
             id: id.to_owned(),
         })
@@ -124,18 +142,19 @@ impl RealmPrincipal {
 
     /// Parse the canonical string form.
     pub fn parse(s: &str) -> Result<Self, PrincipalError> {
-        let (root, rest) = s.split_once('/').ok_or(PrincipalError::Malformed)?;
-        let realm_root = hex_decode_32(root).ok_or(PrincipalError::BadRealmRoot)?;
+        let (realm, rest) = s.split_once('/').ok_or(PrincipalError::Malformed)?;
+        let realm_id = hex_decode_32(realm).ok_or(PrincipalError::BadRealmId)?;
         let (kind, id) = rest.split_once(':').ok_or(PrincipalError::Malformed)?;
-        Self::new(realm_root, kind.parse()?, id)
+        Self::new(realm_id, kind.parse()?, id)
     }
 
-    pub fn realm_root_bytes(&self) -> [u8; 32] {
-        self.realm_root
+    /// The realm id this principal belongs to.
+    pub fn realm_id(&self) -> [u8; 32] {
+        self.realm_id
     }
 
-    pub fn belongs_to_realm(&self, realm_root: &[u8; 32]) -> bool {
-        &self.realm_root == realm_root
+    pub fn belongs_to_realm(&self, realm_id: &[u8; 32]) -> bool {
+        &self.realm_id == realm_id
     }
 
     pub fn kind(&self) -> PrincipalKind {
@@ -152,7 +171,7 @@ impl fmt::Display for RealmPrincipal {
         write!(
             f,
             "{}/{}:{}",
-            hex_encode(&self.realm_root),
+            hex_encode(&self.realm_id),
             self.kind.as_str(),
             self.id
         )
@@ -194,7 +213,7 @@ mod tests {
         assert_eq!(p.id(), "sub-agent_1");
         let j = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<RealmPrincipal>(&j).unwrap(), p);
-        assert!(p.belongs_to_realm(&p.realm_root_bytes()));
+        assert!(p.belongs_to_realm(&p.realm_id()));
         assert!(!p.belongs_to_realm(&[0; 32]));
     }
 
@@ -224,5 +243,58 @@ mod tests {
             assert!(RealmPrincipal::parse(&s).is_err(), "should reject {s:?}");
         }
         assert!(RealmPrincipal::parse(&format!("{ROOT}/user:{}", "a".repeat(64))).is_ok());
+    }
+
+    #[test]
+    fn identifier_grammar_is_one_grammar() {
+        for ok in [
+            "a",
+            "0",
+            "9lives",
+            "a.b",
+            "org.example.notes",
+            "a_b-c.d",
+            &"a".repeat(64),
+        ] {
+            assert!(valid_identifier(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            ".",
+            "..",
+            ".a",
+            "-a",
+            "_a",
+            "A",
+            "a/b",
+            "a:b",
+            "a b",
+            "\u{e9}",
+            &"a".repeat(65),
+        ] {
+            assert!(!valid_identifier(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn guest_and_peer_are_reserved_not_unknown() {
+        for kind in ["guest", "peer"] {
+            let s = format!("{ROOT}/{kind}:x1");
+            assert_eq!(RealmPrincipal::parse(&s), Err(PrincipalError::Reserved));
+            assert_eq!(kind.parse::<PrincipalKind>().unwrap().as_str(), kind);
+        }
+        assert_eq!(
+            RealmPrincipal::new([0; 32], PrincipalKind::Guest, "x1"),
+            Err(PrincipalError::Reserved)
+        );
+        // Reserved is decided before the identifier is looked at.
+        assert_eq!(
+            RealmPrincipal::parse(&format!("{ROOT}/peer:BAD ID")),
+            Err(PrincipalError::Reserved)
+        );
+        assert_eq!(
+            RealmPrincipal::parse(&format!("{ROOT}/robot:x1")),
+            Err(PrincipalError::BadKind)
+        );
     }
 }
