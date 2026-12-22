@@ -1,0 +1,43 @@
+[package]
+name = "identity-kit-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+slashbuilder-identity-kit = { path = "..", default-features = false, features = ["cap"] }
+
+# A separate workspace, so the fuzz dependencies never enter the crate's own lock file or dependency closure.
+[workspace]
+
+[[bin]]
+name = "resource_parse"
+path = "fuzz_targets/resource_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "token_decode"
+path = "fuzz_targets/token_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cert_parse"
+path = "fuzz_targets/cert_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ledger_decode"
+path = "fuzz_targets/ledger_decode.rs"
+test = false
+doc = false
+bench = false
