@@ -71,6 +71,18 @@ slashbuilder-spec-kit = "0.1"
 
 # Integration tests only build when the surface they exercise is enabled, so every feature combination tests clean.
 [[test]]
+name = "cap_t1"
+required-features = ["cap"]
+
+[[test]]
+name = "cap_vectors"
+required-features = ["cap"]
+
+[[test]]
+name = "cap_interop"
+required-features = ["cap"]
+
+[[test]]
 name = "conformance"
 required-features = ["client"]
 
