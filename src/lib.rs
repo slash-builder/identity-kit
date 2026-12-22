@@ -6,15 +6,15 @@
 //!
 //! ## Feature flags
 //!
-//! The default (`client`, `authz`, `cap`) is the whole crate, exactly as
-//! 0.2.0 shipped it. Consumers that only need the authorization data model
-//! or the offline capability verifier can opt out of the IdP client and its
-//! HTTP / async / JWT stack:
+//! There are no default features: a consumer names what it links. Pick the
+//! authorization data model, the offline capability verifier, or the IdP
+//! client with its HTTP / async / JWT stack:
 //!
 //! | Feature  | Enables | Adds |
 //! |----------|---------|------|
 //! | `authz`  | `authz::Scope`, `authz::Capabilities` | serde |
 //! | `cap`    | `authz` + the `cap` module (attenuable capabilities, offline verifier) | thiserror, ed25519-dalek, sha2 |
+//! | `trusted-transport` | `cap` + `Possession::TrustedTransport` for adapters that authenticate the peer themselves (not for general use) | nothing more |
 //! | `client` | `authz` + `authn`, `account`, `family`, `token`, `error`, and the UUID-keyed `PrincipalId` / `ServicePrincipal` | serde_json, thiserror, reqwest, jsonwebtoken, tokio, uuid, url, sha2 |
 //!
 //! With no features at all the crate exposes only [`VERSION`].

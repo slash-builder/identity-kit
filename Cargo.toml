@@ -19,12 +19,17 @@ name = "identity_kit"
 path = "src/lib.rs"
 
 [features]
-# Every 0.2.0 consumer built the whole crate, so the default keeps all of it: same public API, same dependencies.
-default = ["client", "authz", "cap"]
+# Empty on purpose: a security crate's consumers name what they link (`authz`, `cap`, `client`).
+default = []
 # `Scope` / `Capabilities` data types. Only serde: no async, HTTP, JWT, time or UUID crates.
 authz = ["dep:serde"]
 # Attenuable-capability chain and offline verifier (LS-34). Adds thiserror, Ed25519 and SHA-256 on top of `authz`.
 cap = ["authz", "dep:thiserror", "dep:ed25519-dalek", "dep:sha2"]
+# Lets an adapter that has itself authenticated the peer of a transport hand the verifier that peer's key
+# (`Possession::TrustedTransport`). Off by default: with it, possession is only as good as that adapter's
+# authentication. Adds no crate. Features are unified across a build, so a consumer that is not such an adapter
+# should ban it (cargo-deny `[[bans.features]]`, see the README).
+trusted-transport = ["cap"]
 # The IdP-facing client: `authn`, `account`, `family`, `token`, `IdentityError`, plus the UUID-keyed
 # `PrincipalId` / `ServicePrincipal` in `authz`.
 client = [
@@ -65,10 +70,6 @@ wiremock = "0.6"
 slashbuilder-spec-kit = "0.1"
 
 # Integration tests only build when the surface they exercise is enabled, so every feature combination tests clean.
-[[test]]
-name = "cap_t1"
-required-features = ["cap"]
-
 [[test]]
 name = "conformance"
 required-features = ["client"]
