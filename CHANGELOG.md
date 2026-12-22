@@ -8,6 +8,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/slash-builder/identity-kit/compare/v0.2.0...v0.3.0) - 2026-12-22
+
+### Added
+
+- *(cap)* [**breaking**] capability format 2: certificates, tokens, ledger, possession and the verifier
+- *(cap)* [**breaking**] one identifier grammar, and typed resources, namespaces and operations
+- *(cap)* [**breaking**] strict canonical CBOR and per-object signing domains
+- *(client)* [**breaking**] build the OIDC client without oauth2 and chrono
+- additive authz / cap / client feature split
+- *(cap)* implement Wave 2B Track T1 attenuable capabilities and realm-scoped principals (LS-34)
+
+### Fixed
+
+- *(deps)* update url to 2.5.9 (RUSTSEC-2026-0592) ([#14](https://github.com/slash-builder/identity-kit/pull/14))
+
+### Other
+
+- README, changelog and version for 0.3.0
+- *(cap)* behaviour tests and known-answer vectors from an independent generator
+- *(deps)* bump ed25519-dalek to 3.0.0 and update serde/serde_json to clear cargo-deny advisories
+- *(lock)* update Cargo.lock for ed25519-dalek and sha2
+- *(deps)* bump pin-project-lite off the yanked 0.2.17 ([#20](https://github.com/slash-builder/identity-kit/pull/20))
+- *(deps)* Bump slashbuilder-spec-kit from 0.1.0 to 0.1.1 ([#18](https://github.com/slash-builder/identity-kit/pull/18))
+- *(deps)* Bump uuid from 1.26.1 to 1.29.3 ([#6](https://github.com/slash-builder/identity-kit/pull/6))
+- forbid unsafe code ([#9](https://github.com/slash-builder/identity-kit/pull/9))
+- raise the minimum supported Rust version to 1.89 ([#8](https://github.com/slash-builder/identity-kit/pull/8))
+- *(deps)* Bump thiserror from 1.0.69 to 2.0.21 ([#5](https://github.com/slash-builder/identity-kit/pull/5))
+
 Version 0.3.0. It is breaking throughout, and there is no compatibility mode:
 version 1 tokens and lists do not decode (`MalformedToken`), so re-issue them.
 See "Migration from 0.2" below.
